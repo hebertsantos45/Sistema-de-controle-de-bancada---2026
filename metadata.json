@@ -1,0 +1,6 @@
+{
+  "name": "BancadaTech - Controle de Bancadas Técnicas",
+  "description": "Sistema web para controle colaborativo de bancadas de manutenção de equipamentos de TI, histórico técnico, evoluções e liberação com destino.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
