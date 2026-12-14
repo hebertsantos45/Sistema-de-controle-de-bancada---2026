@@ -3,15 +3,24 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+// DATA_DIR allows hosting the SQLite file outside the app directory (e.g. a mounted
+// volume in Docker/Coolify). DB_PATH optionally points to a specific file.
+const dataDirEnv = process.env.DATA_DIR?.trim();
+const dbPathEnv = process.env.DB_PATH?.trim();
+
+export const DATA_DIR = dataDirEnv ? path.resolve(dataDirEnv) : path.resolve(process.cwd(), 'data');
 export const BACKUPS_DIR = path.resolve(DATA_DIR, 'backups');
-export const DB_PATH = path.resolve(DATA_DIR, 'bancadas.db');
+export const DB_PATH = dbPathEnv ? path.resolve(dbPathEnv) : path.resolve(DATA_DIR, 'bancadas.db');
 
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 if (!fs.existsSync(BACKUPS_DIR)) {
   fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+}
+const DB_DIR = path.dirname(DB_PATH);
+if (!fs.existsSync(DB_DIR)) {
+  fs.mkdirSync(DB_DIR, { recursive: true });
 }
 
 export const db = new Database(DB_PATH);
