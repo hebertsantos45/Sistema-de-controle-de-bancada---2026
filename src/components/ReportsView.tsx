@@ -28,6 +28,7 @@ const REPORT_TYPES = [
   { id: 'historico_equipamento', label: '8. Histórico completo de um equipamento' },
   { id: 'tempo_medio', label: '9. Tempo médio de permanência nas bancadas' },
   { id: 'reparados_periodo', label: '10. Quantidade de equipamentos reparados por período' },
+  { id: 'estoque', label: '11. Equipamentos enviados para estoque' },
 ];
 
 interface ReportSummary {

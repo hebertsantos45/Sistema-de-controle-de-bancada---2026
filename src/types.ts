@@ -34,7 +34,8 @@ export type EquipmentDestination =
   | 'Saída para entrega'
   | 'Sucata'
   | 'Entregue na Unidade'
-  | 'Aguardando troca';
+  | 'Aguardando troca'
+  | 'Estoque';
 
 export interface EquipmentSummary {
   id: number;
@@ -114,6 +115,72 @@ export interface EquipmentEvolution {
   equipamento_status?: string;
 }
 
+export type InventoryOrigin = 'cadastro_manual' | 'bancada';
+export type InventoryCondition =
+  | 'Novo'
+  | 'Usado - Bom'
+  | 'Revisado / Reparado'
+  | 'Defeito / Peças';
+export type InventoryStatus = 'disponivel' | 'reservado' | 'em_uso' | 'baixado';
+export type InventoryMovementType =
+  | 'entrada_manual'
+  | 'entrada_bancada'
+  | 'saida'
+  | 'ajuste_inventario'
+  | 'conferencia';
+
+export interface InventoryItem {
+  id: number;
+  codigo: string;
+  origem: InventoryOrigin;
+  equipment_id: number | null;
+  equipment_codigo?: string | null;
+  nome: string;
+  tipo_item: string;
+  categoria: string;
+  marca: string;
+  modelo: string;
+  patrimonio: string;
+  numero_serie: string;
+  quantidade: number;
+  quantidade_minima: number;
+  localizacao: string;
+  condicao: InventoryCondition;
+  status: InventoryStatus;
+  ultima_conferencia_em: string | null;
+  conferido_por_nome: string;
+  observacoes: string;
+  criado_por_id: number | null;
+  criado_por_nome?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryMovement {
+  id: number;
+  inventory_item_id: number;
+  item_codigo?: string;
+  item_nome?: string;
+  item_tipo?: string;
+  tipo: InventoryMovementType;
+  quantidade_delta: number;
+  quantidade_anterior: number;
+  quantidade_nova: number;
+  motivo: string;
+  usuario_id: number | null;
+  usuario_nome: string;
+  created_at: string;
+}
+
+export interface InventorySummary {
+  total_registros: number;
+  total_unidades: number;
+  disponiveis_unidades: number;
+  estoque_baixo_count: number;
+  vindos_bancada: number;
+  pendentes_conferencia: number;
+}
+
 export interface DashboardData {
   counts: {
     total_cadastrados: number;
@@ -124,7 +191,9 @@ export interface DashboardData {
     entregues_unidade: number;
     enviados_sucata: number;
     aguardando_troca: number;
+    enviados_estoque: number;
   };
+  inventorySummary?: InventorySummary;
   charts: {
     byWorkbench: Array<{ id: number; nome: string; status: string; quantidade: number }>;
     byTechnician: Array<{ id: number; nome: string; ativos: number; liberados: number; total: number }>;
@@ -147,6 +216,7 @@ export type NavTab =
   | 'dashboard'
   | 'bancadas'
   | 'equipamentos'
+  | 'estoque'
   | 'historico'
   | 'relatorios'
   | 'usuarios'

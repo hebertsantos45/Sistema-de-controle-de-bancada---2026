@@ -101,6 +101,11 @@ export const EQUIPMENT_DESTINATIONS = [
     desc: 'Equipamento devolvido diretamente à unidade de origem.',
   },
   {
+    value: 'Estoque' as const,
+    label: 'Enviar para o Estoque',
+    desc: 'Equipamento guardado no almoxarifado / estoque de TI para uso futuro.',
+  },
+  {
     value: 'Aguardando troca' as const,
     label: 'Aguardando troca',
     desc: 'Equipamento encaminhado para substituição ou troca.',
@@ -111,3 +116,77 @@ export const EQUIPMENT_DESTINATIONS = [
     desc: 'Equipamento considerado sem condições de recuperação.',
   },
 ];
+
+export const INVENTORY_TYPES = [
+  'Mouse',
+  'Teclado',
+  'Mochila',
+  'Headset / Fone',
+  'Cabo / Adaptador',
+  'Carregador / Fonte',
+  'Webcam',
+  'Hub USB',
+  'Desktop',
+  'Notebook',
+  'Monitor',
+  'Impressora',
+  'Nobreak',
+  'Switch / Roteador',
+  'SSD / HD / Memória',
+  'Peça / Componente',
+  'Outro',
+];
+
+export const INVENTORY_CATEGORIES = [
+  'Periféricos',
+  'Acessórios',
+  'Hardware',
+  'Peças',
+  'Rede',
+  'Impressão',
+  'Energia',
+  'Cabeamento',
+  'Outro',
+];
+
+export const INVENTORY_CONDITIONS = [
+  'Novo',
+  'Usado - Bom',
+  'Revisado / Reparado',
+  'Defeito / Peças',
+] as const;
+
+export const INVENTORY_STATUSES = [
+  { value: 'disponivel' as const, label: 'Disponível' },
+  { value: 'reservado' as const, label: 'Reservado' },
+  { value: 'em_uso' as const, label: 'Em uso' },
+  { value: 'baixado' as const, label: 'Baixado' },
+];
+
+export function getInventoryStatusLabel(status: string): string {
+  return INVENTORY_STATUSES.find((s) => s.value === status)?.label || status;
+}
+
+export function getInventoryMovementLabel(tipo: string): string {
+  switch (tipo) {
+    case 'entrada_manual':
+      return 'Entrada';
+    case 'entrada_bancada':
+      return 'Vindo da Bancada';
+    case 'saida':
+      return 'Saída';
+    case 'ajuste_inventario':
+      return 'Ajuste de Inventário';
+    case 'conferencia':
+      return 'Conferência OK';
+    default:
+      return tipo;
+  }
+}
+
+export function isAuditPending(ultimaConferenciaEm: string | null | undefined, daysThreshold = 30): boolean {
+  if (!ultimaConferenciaEm) return true;
+  const last = new Date(ultimaConferenciaEm).getTime();
+  if (Number.isNaN(last)) return true;
+  return Date.now() - last > daysThreshold * 86400 * 1000;
+}

@@ -81,7 +81,7 @@ export function initDatabase(): void {
       observacoes TEXT NOT NULL DEFAULT '',
       situacao_atual TEXT NOT NULL DEFAULT 'Em análise',
       status_geral TEXT NOT NULL DEFAULT 'ativo' CHECK(status_geral IN ('ativo', 'liberado')),
-      destino TEXT CHECK(destino IN ('Saída para entrega', 'Sucata', 'Entregue na Unidade', 'Aguardando troca')),
+      destino TEXT CHECK(destino IN ('Saída para entrega', 'Sucata', 'Entregue na Unidade', 'Aguardando troca', 'Estoque')),
       data_saida TEXT,
       tecnico_liberacao_id INTEGER REFERENCES users(id),
       observacao_liberacao TEXT NOT NULL DEFAULT '',
@@ -122,11 +122,124 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS inventory_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      codigo TEXT NOT NULL UNIQUE,
+      origem TEXT NOT NULL DEFAULT 'cadastro_manual' CHECK(origem IN ('cadastro_manual', 'bancada')),
+      equipment_id INTEGER REFERENCES equipments(id) ON DELETE SET NULL,
+      nome TEXT NOT NULL,
+      tipo_item TEXT NOT NULL,
+      categoria TEXT NOT NULL,
+      marca TEXT NOT NULL DEFAULT '',
+      modelo TEXT NOT NULL DEFAULT '',
+      patrimonio TEXT NOT NULL DEFAULT '',
+      numero_serie TEXT NOT NULL DEFAULT '',
+      quantidade INTEGER NOT NULL DEFAULT 1,
+      quantidade_minima INTEGER NOT NULL DEFAULT 0,
+      localizacao TEXT NOT NULL DEFAULT 'Almoxarifado TI',
+      condicao TEXT NOT NULL DEFAULT 'Novo' CHECK(condicao IN ('Novo', 'Usado - Bom', 'Revisado / Reparado', 'Defeito / Peças')),
+      status TEXT NOT NULL DEFAULT 'disponivel' CHECK(status IN ('disponivel', 'reservado', 'em_uso', 'baixado')),
+      ultima_conferencia_em TEXT,
+      conferido_por_nome TEXT NOT NULL DEFAULT '',
+      observacoes TEXT NOT NULL DEFAULT '',
+      criado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inventory_item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+      tipo TEXT NOT NULL CHECK(tipo IN ('entrada_manual', 'entrada_bancada', 'saida', 'ajuste_inventario', 'conferencia')),
+      quantidade_delta INTEGER NOT NULL,
+      quantidade_anterior INTEGER NOT NULL,
+      quantidade_nova INTEGER NOT NULL,
+      motivo TEXT NOT NULL DEFAULT '',
+      usuario_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      usuario_nome TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_equipments_bancada ON equipments(bancada_id);
     CREATE INDEX IF NOT EXISTS idx_equipments_status ON equipments(status_geral);
     CREATE INDEX IF NOT EXISTS idx_equipments_patrimonio ON equipments(patrimonio);
     CREATE INDEX IF NOT EXISTS idx_evolutions_equipment ON equipment_evolutions(equipment_id);
+    CREATE INDEX IF NOT EXISTS idx_inventory_tipo ON inventory_items(tipo_item);
+    CREATE INDEX IF NOT EXISTS idx_inventory_status ON inventory_items(status);
+    CREATE INDEX IF NOT EXISTS idx_inventory_origem ON inventory_items(origem);
+    CREATE INDEX IF NOT EXISTS idx_inventory_patrimonio ON inventory_items(patrimonio);
+    CREATE INDEX IF NOT EXISTS idx_inv_movements_item ON inventory_movements(inventory_item_id);
   `);
+
+  // Safe migration for existing databases where equipments.destino CHECK lacked 'Estoque'
+  const eqTableMeta = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'equipments'")
+    .get() as { sql: string } | undefined;
+
+  if (eqTableMeta?.sql && !eqTableMeta.sql.includes("'Estoque'")) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateTx = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE equipments_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            codigo TEXT NOT NULL UNIQUE,
+            bancada_id INTEGER REFERENCES workbenches(id) ON DELETE RESTRICT,
+            bancada_ultima_id INTEGER REFERENCES workbenches(id) ON DELETE SET NULL,
+            bancada_ultima_nome TEXT NOT NULL DEFAULT '',
+            tipo_item TEXT NOT NULL,
+            categoria TEXT NOT NULL,
+            descricao TEXT NOT NULL,
+            marca TEXT NOT NULL DEFAULT '',
+            modelo TEXT NOT NULL DEFAULT '',
+            patrimonio TEXT NOT NULL DEFAULT '',
+            numero_serie TEXT NOT NULL DEFAULT '',
+            unidade_origem TEXT NOT NULL,
+            problema_apresentado TEXT NOT NULL,
+            data_entrada TEXT NOT NULL,
+            tecnico_cadastro_id INTEGER NOT NULL REFERENCES users(id),
+            tecnico_atual_id INTEGER REFERENCES users(id),
+            observacoes TEXT NOT NULL DEFAULT '',
+            situacao_atual TEXT NOT NULL DEFAULT 'Em análise',
+            status_geral TEXT NOT NULL DEFAULT 'ativo' CHECK(status_geral IN ('ativo', 'liberado')),
+            destino TEXT CHECK(destino IN ('Saída para entrega', 'Sucata', 'Entregue na Unidade', 'Aguardando troca', 'Estoque')),
+            data_saida TEXT,
+            tecnico_liberacao_id INTEGER REFERENCES users(id),
+            observacao_liberacao TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          INSERT INTO equipments_new (
+            id, codigo, bancada_id, bancada_ultima_id, bancada_ultima_nome,
+            tipo_item, categoria, descricao, marca, modelo, patrimonio, numero_serie,
+            unidade_origem, problema_apresentado, data_entrada,
+            tecnico_cadastro_id, tecnico_atual_id, observacoes,
+            situacao_atual, status_geral, destino, data_saida, tecnico_liberacao_id, observacao_liberacao,
+            created_at, updated_at
+          )
+          SELECT
+            id, codigo, bancada_id, bancada_ultima_id, bancada_ultima_nome,
+            tipo_item, categoria, descricao, marca, modelo, patrimonio, numero_serie,
+            unidade_origem, problema_apresentado, data_entrada,
+            tecnico_cadastro_id, tecnico_atual_id, observacoes,
+            situacao_atual, status_geral, destino, data_saida, tecnico_liberacao_id, observacao_liberacao,
+            created_at, updated_at
+          FROM equipments;
+
+          DROP TABLE equipments;
+          ALTER TABLE equipments_new RENAME TO equipments;
+
+          CREATE INDEX IF NOT EXISTS idx_equipments_bancada ON equipments(bancada_id);
+          CREATE INDEX IF NOT EXISTS idx_equipments_status ON equipments(status_geral);
+          CREATE INDEX IF NOT EXISTS idx_equipments_patrimonio ON equipments(patrimonio);
+        `);
+      });
+      migrateTx();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+  }
 
   const now = new Date().toISOString();
 
@@ -198,6 +311,18 @@ export function generateEquipmentCode(): string {
   while (db.prepare('SELECT 1 FROM equipments WHERE codigo = ?').get(candidate)) {
     nextNum += 1;
     candidate = `${prefix}-${year}-${String(nextNum).padStart(4, '0')}`;
+  }
+  return candidate;
+}
+
+export function generateInventoryCode(): string {
+  const year = new Date().getFullYear();
+  const row = db.prepare('SELECT MAX(id) as maxId FROM inventory_items').get() as { maxId: number | null };
+  let nextNum = (row?.maxId ?? 0) + 1;
+  let candidate = `EST-${year}-${String(nextNum).padStart(4, '0')}`;
+  while (db.prepare('SELECT 1 FROM inventory_items WHERE codigo = ?').get(candidate)) {
+    nextNum += 1;
+    candidate = `EST-${year}-${String(nextNum).padStart(4, '0')}`;
   }
   return candidate;
 }
@@ -496,6 +621,107 @@ export function seedDemoEquipments(adminUserId: number, adminNome: string): void
       hoursAgo(4),
       benches[0].id
     );
+
+    // Seed sample inventory items for fresh installations
+    const existingInv = db.prepare('SELECT COUNT(*) as cnt FROM inventory_items').get() as { cnt: number };
+    if (existingInv.cnt === 0) {
+      const insertInv = db.prepare(`
+        INSERT INTO inventory_items (
+          codigo, origem, equipment_id, nome, tipo_item, categoria, marca, modelo,
+          patrimonio, numero_serie, quantidade, quantidade_minima, localizacao,
+          condicao, status, ultima_conferencia_em, conferido_por_nome, observacoes,
+          criado_por_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertMov = db.prepare(`
+        INSERT INTO inventory_movements (
+          inventory_item_id, tipo, quantidade_delta, quantidade_anterior, quantidade_nova,
+          motivo, usuario_id, usuario_nome, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      const demoItems = [
+        {
+          codigo: 'EST-2026-0001',
+          nome: 'Mouse Óptico USB Preto',
+          tipo_item: 'Mouse',
+          categoria: 'Periféricos',
+          marca: 'Logitech',
+          modelo: 'M90',
+          quantidade: 12,
+          quantidade_minima: 5,
+          localizacao: 'Armário A - Prateleira 1',
+          condicao: 'Novo',
+          conferido: hoursAgo(24),
+          obs: 'Reserva técnica para substituições rápidas.',
+        },
+        {
+          codigo: 'EST-2026-0002',
+          nome: 'Teclado USB ABNT2',
+          tipo_item: 'Teclado',
+          categoria: 'Periféricos',
+          marca: 'Microsoft',
+          modelo: 'Wired 600',
+          quantidade: 3,
+          quantidade_minima: 5,
+          localizacao: 'Armário A - Prateleira 2',
+          condicao: 'Novo',
+          conferido: hoursAgo(24),
+          obs: 'Abaixo do estoque mínimo — solicitar reposição.',
+        },
+        {
+          codigo: 'EST-2026-0003',
+          nome: 'Mochila para Notebook 15.6"',
+          tipo_item: 'Mochila',
+          categoria: 'Acessórios',
+          marca: 'Dell',
+          modelo: 'Essential Backpack',
+          quantidade: 6,
+          quantidade_minima: 2,
+          localizacao: 'Sala de Estoque - Prateleira B2',
+          condicao: 'Novo',
+          conferido: null,
+          obs: 'Para entrega junto com notebooks corporativos.',
+        },
+      ];
+
+      for (const item of demoItems) {
+        const res = insertInv.run(
+          item.codigo,
+          'cadastro_manual',
+          null,
+          item.nome,
+          item.tipo_item,
+          item.categoria,
+          item.marca,
+          item.modelo,
+          '',
+          '',
+          item.quantidade,
+          item.quantidade_minima,
+          item.localizacao,
+          item.condicao,
+          'disponivel',
+          item.conferido,
+          item.conferido ? adminNome : '',
+          item.obs,
+          adminUserId,
+          hoursAgo(48),
+          hoursAgo(24)
+        );
+        insertMov.run(
+          Number(res.lastInsertRowid),
+          'entrada_manual',
+          item.quantidade,
+          0,
+          item.quantidade,
+          'Cadastro inicial de estoque',
+          adminUserId,
+          adminNome,
+          hoursAgo(48)
+        );
+      }
+    }
   });
 
   runSeed();

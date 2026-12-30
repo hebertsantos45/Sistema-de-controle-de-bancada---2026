@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowDownUp,
+  Boxes,
   CheckCircle2,
   Clock,
   Layers,
@@ -19,11 +20,13 @@ import { formatDateTime, formatDurationSince } from '../utils/formatters';
 interface DashboardViewProps {
   onOpenEquipment: (equipmentId: number) => void;
   onOpenWorkbench: (workbenchId: number) => void;
+  onOpenInventory?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenEquipment,
   onOpenWorkbench,
+  onOpenInventory,
 }) => {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -126,6 +129,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const destColors: Record<string, string> = {
     'Saída para entrega': '#0F4C5C',
     'Entregue na Unidade': '#16A34A',
+    Estoque: '#0284C7',
     'Aguardando troca': '#D97706',
     Sucata: '#DC2626',
   };
@@ -195,6 +199,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               );
             })}
       </div>
+
+      {/* Inventory Summary Strip */}
+      {data?.inventorySummary && (
+        <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#ECFEFF] flex items-center justify-center shrink-0">
+              <Boxes className="w-5 h-5 text-[#0F4C5C]" />
+            </div>
+            <div>
+              <div className="font-display text-sm font-bold text-slate-900">
+                Resumo do Estoque e Inventário
+              </div>
+              <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                <span>
+                  <strong className="text-slate-900">{data.inventorySummary.total_unidades}</strong> unidades em{' '}
+                  {data.inventorySummary.total_registros} item(ns)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="text-[#0F4C5C]">{data.counts.enviados_estoque || 0}</strong> enviados das bancadas
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className={data.inventorySummary.estoque_baixo_count > 0 ? 'text-amber-700 font-medium' : ''}>
+                  {data.inventorySummary.estoque_baixo_count} abaixo do mínimo
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{data.inventorySummary.pendentes_conferencia} pendentes de conferência</span>
+              </div>
+            </div>
+          </div>
+
+          {onOpenInventory && (
+            <button
+              type="button"
+              onClick={onOpenInventory}
+              className="px-4 py-2 text-xs font-semibold text-[#0F4C5C] bg-[#ECFEFF] hover:bg-cyan-100 border border-cyan-200 rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              Abrir Estoque
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 4 Charts Grid */}
       {data && (

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  Boxes,
   FileText,
   History,
   Laptop,
@@ -19,6 +20,7 @@ import { DashboardView } from './components/DashboardView';
 import { EquipmentDetailModal } from './components/EquipmentDetailModal';
 import { EquipmentsView } from './components/EquipmentsView';
 import { HistoryView } from './components/HistoryView';
+import { InventoryView } from './components/InventoryView';
 import { LoginView } from './components/LoginView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
@@ -165,6 +167,12 @@ export default function App() {
       id: 'equipamentos',
       label: 'Equipamentos',
       icon: Laptop,
+      roles: ['Administrador', 'Gerente', 'Técnico'],
+    },
+    {
+      id: 'estoque',
+      label: 'Estoque',
+      icon: Boxes,
       roles: ['Administrador', 'Gerente', 'Técnico'],
     },
     {
@@ -396,6 +404,7 @@ export default function App() {
                 setSelectedWorkbenchId(wbId);
                 setActiveTab('bancadas');
               }}
+              onOpenInventory={() => setActiveTab('estoque')}
             />
           )}
 
@@ -417,6 +426,15 @@ export default function App() {
               onOpenEquipment={(id) => setActiveEquipmentId(id)}
               refreshTrigger={refreshTrigger}
               onChanged={triggerGlobalRefresh}
+            />
+          )}
+
+          {effectiveTab === 'estoque' && (
+            <InventoryView
+              currentUser={currentUser}
+              refreshTrigger={refreshTrigger}
+              onChanged={triggerGlobalRefresh}
+              onOpenEquipment={(id) => setActiveEquipmentId(id)}
             />
           )}
 
@@ -448,6 +466,7 @@ export default function App() {
           workbenches={workbenches}
           onClose={() => setActiveEquipmentId(null)}
           onUpdated={triggerGlobalRefresh}
+          onOpenInventory={() => setActiveTab('estoque')}
         />
       )}
     </div>

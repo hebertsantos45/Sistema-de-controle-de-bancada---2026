@@ -22,6 +22,7 @@ import type {
 import {
   EQUIPMENT_DESTINATIONS,
   EQUIPMENT_SITUATIONS,
+  INVENTORY_CONDITIONS,
   formatDateTime,
   formatDurationSince,
 } from '../utils/formatters';
@@ -33,6 +34,7 @@ interface EquipmentDetailModalProps {
   workbenches: Workbench[];
   onClose: () => void;
   onUpdated: () => void;
+  onOpenInventory?: () => void;
 }
 
 export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
@@ -41,6 +43,7 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
   workbenches,
   onClose,
   onUpdated,
+  onOpenInventory,
 }) => {
   const [equipment, setEquipment] = useState<Equipment | null>(null);
   const [evolutions, setEvolutions] = useState<EquipmentEvolution[]>([]);
@@ -61,6 +64,9 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
   const [showReleaseBox, setShowReleaseBox] = useState(false);
   const [selectedDestino, setSelectedDestino] = useState<EquipmentDestination | ''>('');
   const [observacaoLiberacao, setObservacaoLiberacao] = useState('');
+  const [localizacaoEstoque, setLocalizacaoEstoque] = useState('Almoxarifado TI');
+  const [condicaoEstoque, setCondicaoEstoque] = useState<string>('Revisado / Reparado');
+  const [stockCreatedCode, setStockCreatedCode] = useState<string | null>(null);
   const [releasing, setReleasing] = useState(false);
 
   // Transfer modal state
@@ -134,15 +140,28 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
       return;
     }
     setError('');
+    setStockCreatedCode(null);
     setReleasing(true);
     try {
-      await apiFetch(`/api/equipments/${equipmentId}/release`, {
+      const res = await apiFetch<{
+        ok: boolean;
+        inventoryCodigo?: string | null;
+      }>(`/api/equipments/${equipmentId}/release`, {
         method: 'POST',
         body: JSON.stringify({
           destino: selectedDestino,
           observacao_liberacao: observacaoLiberacao,
+          ...(selectedDestino === 'Estoque'
+            ? {
+                localizacao_estoque: localizacaoEstoque,
+                condicao_estoque: condicaoEstoque,
+              }
+            : {}),
         }),
       });
+      if (res.inventoryCodigo) {
+        setStockCreatedCode(res.inventoryCodigo);
+      }
       setShowReleaseBox(false);
       await loadDetails();
       onUpdated();
@@ -246,6 +265,27 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
           {error && (
             <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-sm text-red-700">
               {error}
+            </div>
+          )}
+
+          {stockCreatedCode && (
+            <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50 text-sm text-emerald-800 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Equipamento enviado para o estoque com o código{' '}
+                <strong className="font-mono">{stockCreatedCode}</strong>.
+              </span>
+              {onOpenInventory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenInventory();
+                  }}
+                  className="text-xs font-semibold underline text-emerald-900 cursor-pointer"
+                >
+                  Abrir Estoque
+                </button>
+              )}
             </div>
           )}
 
@@ -391,6 +431,40 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
                     })}
                   </div>
 
+                  {selectedDestino === 'Estoque' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-lg border border-cyan-200 bg-white">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Localização no Estoque *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={localizacaoEstoque}
+                          onChange={(e) => setLocalizacaoEstoque(e.target.value)}
+                          placeholder="Ex: Almoxarifado TI - Prateleira B1"
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0E7490]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Condição ao entrar no Estoque *
+                        </label>
+                        <select
+                          value={condicaoEstoque}
+                          onChange={(e) => setCondicaoEstoque(e.target.value)}
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7490]"
+                        >
+                          {INVENTORY_CONDITIONS.map((cond) => (
+                            <option key={cond} value={cond}>
+                              {cond}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Observação final da liberação (opcional)
@@ -399,7 +473,7 @@ export const EquipmentDetailModal: React.FC<EquipmentDetailModalProps> = ({
                       type="text"
                       value={observacaoLiberacao}
                       onChange={(e) => setObservacaoLiberacao(e.target.value)}
-                      placeholder="Ex: Retirado pelo servidor João da unidade de origem / Laudo anexado..."
+                      placeholder="Ex: Retirado pelo servidor João da unidade de origem / Guardado na prateleira..."
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0E7490]"
                     />
                   </div>

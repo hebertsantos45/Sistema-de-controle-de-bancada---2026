@@ -6,6 +6,7 @@ import {
   BACKUPS_DIR,
   db,
   generateEquipmentCode,
+  generateInventoryCode,
   generateSessionToken,
   hashPassword,
   initDatabase,
@@ -36,6 +37,19 @@ const VALID_DESTINATIONS = [
   'Sucata',
   'Entregue na Unidade',
   'Aguardando troca',
+  'Estoque',
+] as const;
+const VALID_INVENTORY_CONDITIONS = [
+  'Novo',
+  'Usado - Bom',
+  'Revisado / Reparado',
+  'Defeito / Peças',
+] as const;
+const VALID_INVENTORY_STATUSES = [
+  'disponivel',
+  'reservado',
+  'em_uso',
+  'baixado',
 ] as const;
 const VALID_SITUATIONS = [
   'Em análise',
@@ -1389,6 +1403,13 @@ app.post('/api/equipments/:id/release', requireAuth, (req: AuthedRequest, res: R
   const id = Number(req.params.id);
   const destino = sanitizeString(req.body?.destino, 60) as (typeof VALID_DESTINATIONS)[number];
   const observacao_liberacao = sanitizeString(req.body?.observacao_liberacao, 1000);
+  const localizacao_estoque = sanitizeString(req.body?.localizacao_estoque, 120) || 'Almoxarifado TI';
+  const condicaoRaw = sanitizeString(req.body?.condicao_estoque, 40);
+  const condicao_estoque = VALID_INVENTORY_CONDITIONS.includes(
+    condicaoRaw as (typeof VALID_INVENTORY_CONDITIONS)[number]
+  )
+    ? condicaoRaw
+    : 'Revisado / Reparado';
 
   if (!Number.isInteger(id) || id <= 0) {
     res.status(400).json({ error: 'ID inválido.' });
@@ -1404,7 +1425,10 @@ app.post('/api/equipments/:id/release', requireAuth, (req: AuthedRequest, res: R
 
   const equipment = db
     .prepare(
-      `SELECT e.id, e.status_geral, e.bancada_id, e.bancada_ultima_nome, w.nome as bancada_nome
+      `SELECT e.id, e.codigo, e.status_geral, e.bancada_id, e.bancada_ultima_nome,
+              e.tipo_item, e.categoria, e.descricao, e.marca, e.modelo,
+              e.patrimonio, e.numero_serie, e.observacoes,
+              w.nome as bancada_nome
        FROM equipments e
        LEFT JOIN workbenches w ON w.id = e.bancada_id
        WHERE e.id = ?`
@@ -1412,9 +1436,18 @@ app.post('/api/equipments/:id/release', requireAuth, (req: AuthedRequest, res: R
     .get(id) as
     | {
         id: number;
+        codigo: string;
         status_geral: string;
         bancada_id: number | null;
         bancada_ultima_nome: string;
+        tipo_item: string;
+        categoria: string;
+        descricao: string;
+        marca: string;
+        modelo: string;
+        patrimonio: string;
+        numero_serie: string;
+        observacoes: string;
         bancada_nome: string | null;
       }
     | undefined;
@@ -1432,6 +1465,9 @@ app.post('/api/equipments/:id/release', requireAuth, (req: AuthedRequest, res: R
   const bancadaNome = equipment.bancada_nome || equipment.bancada_ultima_nome || '';
 
   const releaseTx = db.transaction(() => {
+    let inventoryItemId: number | null = null;
+    let inventoryCodigo: string | null = null;
+
     db.prepare(
       `UPDATE equipments SET
         bancada_id = NULL,
@@ -1446,6 +1482,65 @@ app.post('/api/equipments/:id/release', requireAuth, (req: AuthedRequest, res: R
        WHERE id = ?`
     ).run(bancadaNome, destino, now, req.user!.id, observacao_liberacao, now, id);
 
+    if (destino === 'Estoque') {
+      inventoryCodigo = generateInventoryCode();
+      const obsItem = [
+        `Originado da ${bancadaNome || 'bancada'} (${equipment.codigo}).`,
+        observacao_liberacao || equipment.observacoes,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const invInfo = db
+        .prepare(
+          `INSERT INTO inventory_items (
+            codigo, origem, equipment_id, nome, tipo_item, categoria, marca, modelo,
+            patrimonio, numero_serie, quantidade, quantidade_minima, localizacao,
+            condicao, status, ultima_conferencia_em, conferido_por_nome, observacoes,
+            criado_por_id, created_at, updated_at
+          ) VALUES (?, 'bancada', ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, 'disponivel', ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          inventoryCodigo,
+          equipment.id,
+          equipment.descricao,
+          equipment.tipo_item,
+          equipment.categoria,
+          equipment.marca || '',
+          equipment.modelo || '',
+          equipment.patrimonio || '',
+          equipment.numero_serie || '',
+          localizacao_estoque,
+          condicao_estoque,
+          now,
+          req.user!.nome_completo,
+          obsItem,
+          req.user!.id,
+          now,
+          now
+        );
+
+      inventoryItemId = Number(invInfo.lastInsertRowid);
+
+      db.prepare(
+        `INSERT INTO inventory_movements (
+          inventory_item_id, tipo, quantidade_delta, quantidade_anterior, quantidade_nova,
+          motivo, usuario_id, usuario_nome, created_at
+        ) VALUES (?, 'entrada_bancada', 1, 0, 1, ?, ?, ?, ?)`
+      ).run(
+        inventoryItemId,
+        `Recebido da ${bancadaNome || 'bancada'} (${equipment.codigo}) — Condição: ${condicao_estoque}`,
+        req.user!.id,
+        req.user!.nome_completo,
+        now
+      );
+    }
+
+    const evoDescricao =
+      destino === 'Estoque' && inventoryCodigo
+        ? `Equipamento liberado da ${bancadaNome || 'bancada'} e enviado para o Estoque (${inventoryCodigo} · ${localizacao_estoque}).`
+        : `Equipamento liberado da ${bancadaNome || 'bancada'} com destino: ${destino}.`;
+
     db.prepare(
       `INSERT INTO equipment_evolutions (
         equipment_id, bancada_id, bancada_nome, user_id, tecnico_nome,
@@ -1458,15 +1553,17 @@ app.post('/api/equipments/:id/release', requireAuth, (req: AuthedRequest, res: R
       bancadaNome,
       req.user!.id,
       req.user!.nome_completo,
-      `Equipamento liberado da ${bancadaNome || 'bancada'} com destino: ${destino}.`,
+      evoDescricao,
       `Saída registrada por ${req.user!.nome_completo}.`,
-      observacao_liberacao || 'Liberação concluída.',
+      observacao_liberacao || (destino === 'Estoque' ? `Alocado em ${localizacao_estoque}.` : 'Liberação concluída.'),
       now
     );
+
+    return { inventoryItemId, inventoryCodigo };
   });
 
-  releaseTx();
-  res.json({ ok: true, data_saida: now, destino });
+  const result = releaseTx();
+  res.json({ ok: true, data_saida: now, destino, ...result });
 });
 
 app.delete('/api/equipments/:id', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -1549,6 +1646,541 @@ app.get('/api/evolutions', requireAuth, (req: AuthedRequest, res: Response) => {
   res.json({ evolutions: rows });
 });
 
+// ==================== INVENTORY (ESTOQUE & INVENTÁRIO) ====================
+
+app.get('/api/inventory', requireAuth, (req: AuthedRequest, res: Response) => {
+  const q = sanitizeString(req.query.q, 120).toLowerCase();
+  const tipoItem = sanitizeString(req.query.tipo_item, 60);
+  const categoria = sanitizeString(req.query.categoria, 60);
+  const origem = sanitizeString(req.query.origem, 30);
+  const condicao = sanitizeString(req.query.condicao, 40);
+  const status = sanitizeString(req.query.status, 30);
+  const localizacao = sanitizeString(req.query.localizacao, 120);
+  const estoqueBaixo = req.query.estoque_baixo === '1';
+  const conferencia = sanitizeString(req.query.conferencia, 20);
+
+  const where: string[] = ['1=1'];
+  const params: Array<string | number> = [];
+
+  if (tipoItem) {
+    where.push('i.tipo_item = ?');
+    params.push(tipoItem);
+  }
+  if (categoria) {
+    where.push('i.categoria = ?');
+    params.push(categoria);
+  }
+  if (origem === 'cadastro_manual' || origem === 'bancada') {
+    where.push('i.origem = ?');
+    params.push(origem);
+  }
+  if (condicao) {
+    where.push('i.condicao = ?');
+    params.push(condicao);
+  }
+  if (status) {
+    where.push('i.status = ?');
+    params.push(status);
+  }
+  if (localizacao) {
+    where.push('i.localizacao = ?');
+    params.push(localizacao);
+  }
+  if (estoqueBaixo) {
+    where.push('i.quantidade_minima > 0 AND i.quantidade <= i.quantidade_minima');
+  }
+  const thresholdIso = new Date(Date.now() - 30 * 86400 * 1000).toISOString();
+  if (conferencia === 'pendente') {
+    where.push('(i.ultima_conferencia_em IS NULL OR i.ultima_conferencia_em < ?)');
+    params.push(thresholdIso);
+  } else if (conferencia === 'conferido') {
+    where.push('(i.ultima_conferencia_em IS NOT NULL AND i.ultima_conferencia_em >= ?)');
+    params.push(thresholdIso);
+  }
+  if (q) {
+    const like = `%${q}%`;
+    where.push(`(
+      LOWER(i.codigo) LIKE ? OR
+      LOWER(i.nome) LIKE ? OR
+      LOWER(i.tipo_item) LIKE ? OR
+      LOWER(i.categoria) LIKE ? OR
+      LOWER(i.marca) LIKE ? OR
+      LOWER(i.modelo) LIKE ? OR
+      LOWER(i.patrimonio) LIKE ? OR
+      LOWER(i.numero_serie) LIKE ? OR
+      LOWER(i.localizacao) LIKE ? OR
+      LOWER(COALESCE(e.codigo, '')) LIKE ?
+    )`);
+    for (let k = 0; k < 10; k++) params.push(like);
+  }
+
+  const items = db
+    .prepare(
+      `SELECT i.*,
+              e.codigo as equipment_codigo,
+              u.nome_completo as criado_por_nome
+       FROM inventory_items i
+       LEFT JOIN equipments e ON e.id = i.equipment_id
+       LEFT JOIN users u ON u.id = i.criado_por_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY i.updated_at DESC, i.id DESC
+       LIMIT 500`
+    )
+    .all(...params);
+
+  const summary = db
+    .prepare(
+      `SELECT
+        COUNT(*) as total_registros,
+        COALESCE(SUM(quantidade), 0) as total_unidades,
+        COALESCE(SUM(CASE WHEN status = 'disponivel' THEN quantidade ELSE 0 END), 0) as disponiveis_unidades,
+        SUM(CASE WHEN quantidade_minima > 0 AND quantidade <= quantidade_minima THEN 1 ELSE 0 END) as estoque_baixo_count,
+        SUM(CASE WHEN origem = 'bancada' THEN 1 ELSE 0 END) as vindos_bancada,
+        SUM(CASE WHEN ultima_conferencia_em IS NULL OR ultima_conferencia_em < ? THEN 1 ELSE 0 END) as pendentes_conferencia
+       FROM inventory_items`
+    )
+    .get(thresholdIso);
+
+  const localizacoes = (
+    db
+      .prepare(
+        "SELECT DISTINCT localizacao FROM inventory_items WHERE TRIM(localizacao) != '' ORDER BY localizacao ASC"
+      )
+      .all() as Array<{ localizacao: string }>
+  ).map((r) => r.localizacao);
+
+  res.json({ items, summary, localizacoes });
+});
+
+app.get('/api/inventory-movements/all', requireAuth, (req: AuthedRequest, res: Response) => {
+  const q = sanitizeString(req.query.q, 120).toLowerCase();
+  const tipo = sanitizeString(req.query.tipo, 30);
+
+  const where: string[] = ['1=1'];
+  const params: Array<string | number> = [];
+
+  if (tipo) {
+    where.push('m.tipo = ?');
+    params.push(tipo);
+  }
+  if (q) {
+    const like = `%${q}%`;
+    where.push(`(
+      LOWER(i.codigo) LIKE ? OR
+      LOWER(i.nome) LIKE ? OR
+      LOWER(m.motivo) LIKE ? OR
+      LOWER(m.usuario_nome) LIKE ?
+    )`);
+    for (let k = 0; k < 4; k++) params.push(like);
+  }
+
+  const movements = db
+    .prepare(
+      `SELECT m.*, i.codigo as item_codigo, i.nome as item_nome, i.tipo_item as item_tipo
+       FROM inventory_movements m
+       JOIN inventory_items i ON i.id = m.inventory_item_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY m.created_at DESC, m.id DESC
+       LIMIT 200`
+    )
+    .all(...params);
+
+  res.json({ movements });
+});
+
+app.get('/api/inventory/:id', requireAuth, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
+
+  const item = db
+    .prepare(
+      `SELECT i.*, e.codigo as equipment_codigo, u.nome_completo as criado_por_nome
+       FROM inventory_items i
+       LEFT JOIN equipments e ON e.id = i.equipment_id
+       LEFT JOIN users u ON u.id = i.criado_por_id
+       WHERE i.id = ?`
+    )
+    .get(id);
+
+  if (!item) {
+    res.status(404).json({ error: 'Item de estoque não encontrado.' });
+    return;
+  }
+
+  const movements = db
+    .prepare(
+      `SELECT * FROM inventory_movements
+       WHERE inventory_item_id = ?
+       ORDER BY created_at DESC, id DESC`
+    )
+    .all(id);
+
+  res.json({ item, movements });
+});
+
+app.post('/api/inventory', requireAuth, (req: AuthedRequest, res: Response) => {
+  const nome = sanitizeString(req.body?.nome, 200);
+  const tipo_item = sanitizeString(req.body?.tipo_item, 60);
+  const categoria = sanitizeString(req.body?.categoria, 60);
+  const marca = sanitizeString(req.body?.marca, 80);
+  const modelo = sanitizeString(req.body?.modelo, 80);
+  const patrimonio = sanitizeString(req.body?.patrimonio, 60);
+  const numero_serie = sanitizeString(req.body?.numero_serie, 80);
+  const quantidade = Math.max(0, Math.floor(Number(req.body?.quantidade ?? 1)));
+  const quantidade_minima = Math.max(0, Math.floor(Number(req.body?.quantidade_minima ?? 0)));
+  const localizacao = sanitizeString(req.body?.localizacao, 120) || 'Almoxarifado TI';
+  const condicaoRaw = sanitizeString(req.body?.condicao, 40);
+  const condicao = VALID_INVENTORY_CONDITIONS.includes(
+    condicaoRaw as (typeof VALID_INVENTORY_CONDITIONS)[number]
+  )
+    ? condicaoRaw
+    : 'Novo';
+  const statusRaw = sanitizeString(req.body?.status, 30);
+  const status = VALID_INVENTORY_STATUSES.includes(
+    statusRaw as (typeof VALID_INVENTORY_STATUSES)[number]
+  )
+    ? statusRaw
+    : 'disponivel';
+  const observacoes = sanitizeString(req.body?.observacoes, 1000);
+
+  if (!nome || !tipo_item || !categoria) {
+    res.status(400).json({ error: 'Preencha Nome, Tipo do item e Categoria.' });
+    return;
+  }
+  if (!Number.isFinite(quantidade) || !Number.isFinite(quantidade_minima)) {
+    res.status(400).json({ error: 'Quantidades inválidas.' });
+    return;
+  }
+
+  if (patrimonio) {
+    const dupInv = db
+      .prepare('SELECT id, codigo FROM inventory_items WHERE LOWER(TRIM(patrimonio)) = LOWER(TRIM(?))')
+      .get(patrimonio) as { id: number; codigo: string } | undefined;
+    if (dupInv) {
+      res.status(409).json({
+        error: `Já existe um item no estoque com o patrimônio "${patrimonio}" (${dupInv.codigo}).`,
+      });
+      return;
+    }
+  }
+
+  const now = new Date().toISOString();
+  const createTx = db.transaction(() => {
+    const codigo = generateInventoryCode();
+    const info = db
+      .prepare(
+        `INSERT INTO inventory_items (
+          codigo, origem, equipment_id, nome, tipo_item, categoria, marca, modelo,
+          patrimonio, numero_serie, quantidade, quantidade_minima, localizacao,
+          condicao, status, ultima_conferencia_em, conferido_por_nome, observacoes,
+          criado_por_id, created_at, updated_at
+        ) VALUES (?, 'cadastro_manual', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        codigo,
+        nome,
+        tipo_item,
+        categoria,
+        marca,
+        modelo,
+        patrimonio,
+        numero_serie,
+        quantidade,
+        quantidade_minima,
+        localizacao,
+        condicao,
+        status,
+        now,
+        req.user!.nome_completo,
+        observacoes,
+        req.user!.id,
+        now,
+        now
+      );
+
+    const newId = Number(info.lastInsertRowid);
+    if (quantidade > 0) {
+      db.prepare(
+        `INSERT INTO inventory_movements (
+          inventory_item_id, tipo, quantidade_delta, quantidade_anterior, quantidade_nova,
+          motivo, usuario_id, usuario_nome, created_at
+        ) VALUES (?, 'entrada_manual', ?, 0, ?, ?, ?, ?, ?)`
+      ).run(
+        newId,
+        quantidade,
+        quantidade,
+        observacoes || 'Cadastro inicial no estoque',
+        req.user!.id,
+        req.user!.nome_completo,
+        now
+      );
+    }
+
+    return { id: newId, codigo };
+  });
+
+  const created = createTx();
+  res.status(201).json(created);
+});
+
+app.put('/api/inventory/:id', requireAuth, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Item não encontrado.' });
+    return;
+  }
+
+  const nome = sanitizeString(req.body?.nome, 200) || String(existing.nome);
+  const tipo_item = sanitizeString(req.body?.tipo_item, 60) || String(existing.tipo_item);
+  const categoria = sanitizeString(req.body?.categoria, 60) || String(existing.categoria);
+  const marca = typeof req.body?.marca === 'string' ? sanitizeString(req.body.marca, 80) : String(existing.marca);
+  const modelo = typeof req.body?.modelo === 'string' ? sanitizeString(req.body.modelo, 80) : String(existing.modelo);
+  const patrimonio =
+    typeof req.body?.patrimonio === 'string'
+      ? sanitizeString(req.body.patrimonio, 60)
+      : String(existing.patrimonio);
+  const numero_serie =
+    typeof req.body?.numero_serie === 'string'
+      ? sanitizeString(req.body.numero_serie, 80)
+      : String(existing.numero_serie);
+  const localizacao = sanitizeString(req.body?.localizacao, 120) || String(existing.localizacao);
+  const prevQty = Number(existing.quantidade);
+  const quantidade =
+    req.body?.quantidade !== undefined
+      ? Math.max(0, Math.floor(Number(req.body.quantidade)))
+      : prevQty;
+  const quantidade_minima =
+    req.body?.quantidade_minima !== undefined
+      ? Math.max(0, Math.floor(Number(req.body.quantidade_minima)))
+      : Number(existing.quantidade_minima);
+  const condicao = VALID_INVENTORY_CONDITIONS.includes(req.body?.condicao)
+    ? req.body.condicao
+    : String(existing.condicao);
+  const status = VALID_INVENTORY_STATUSES.includes(req.body?.status)
+    ? req.body.status
+    : String(existing.status);
+  const observacoes =
+    typeof req.body?.observacoes === 'string'
+      ? sanitizeString(req.body.observacoes, 1000)
+      : String(existing.observacoes);
+
+  if (patrimonio) {
+    const dupInv = db
+      .prepare('SELECT id, codigo FROM inventory_items WHERE LOWER(TRIM(patrimonio)) = LOWER(TRIM(?)) AND id != ?')
+      .get(patrimonio, id) as { id: number; codigo: string } | undefined;
+    if (dupInv) {
+      res.status(409).json({
+        error: `Outro item do estoque já possui o patrimônio "${patrimonio}" (${dupInv.codigo}).`,
+      });
+      return;
+    }
+  }
+
+  const now = new Date().toISOString();
+  const updateTx = db.transaction(() => {
+    db.prepare(
+      `UPDATE inventory_items SET
+        nome = ?, tipo_item = ?, categoria = ?, marca = ?, modelo = ?,
+        patrimonio = ?, numero_serie = ?, quantidade = ?, quantidade_minima = ?,
+        localizacao = ?, condicao = ?, status = ?, observacoes = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      nome,
+      tipo_item,
+      categoria,
+      marca,
+      modelo,
+      patrimonio,
+      numero_serie,
+      quantidade,
+      quantidade_minima,
+      localizacao,
+      condicao,
+      status,
+      observacoes,
+      now,
+      id
+    );
+
+    if (quantidade !== prevQty) {
+      db.prepare(
+        `INSERT INTO inventory_movements (
+          inventory_item_id, tipo, quantidade_delta, quantidade_anterior, quantidade_nova,
+          motivo, usuario_id, usuario_nome, created_at
+        ) VALUES (?, 'ajuste_inventario', ?, ?, ?, 'Ajuste via edição cadastral', ?, ?, ?)`
+      ).run(id, quantidade - prevQty, prevQty, quantidade, req.user!.id, req.user!.nome_completo, now);
+    }
+  });
+  updateTx();
+
+  res.json({ ok: true });
+});
+
+app.post('/api/inventory/:id/movement', requireAuth, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  const tipo = sanitizeString(req.body?.tipo, 30);
+  const quantidade = Math.floor(Number(req.body?.quantidade ?? 0));
+  const motivo = sanitizeString(req.body?.motivo, 400);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
+  if (!['entrada_manual', 'saida', 'ajuste_inventario'].includes(tipo)) {
+    res.status(400).json({ error: 'Tipo de movimentação inválido.' });
+    return;
+  }
+  if (!Number.isFinite(quantidade) || (tipo !== 'ajuste_inventario' && quantidade <= 0) || quantidade < 0) {
+    res.status(400).json({ error: 'Informe uma quantidade válida.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id, quantidade, status FROM inventory_items WHERE id = ?').get(id) as
+    | { id: number; quantidade: number; status: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Item não encontrado.' });
+    return;
+  }
+
+  let newQty = existing.quantidade;
+  let delta = 0;
+
+  if (tipo === 'entrada_manual') {
+    newQty = existing.quantidade + quantidade;
+    delta = quantidade;
+  } else if (tipo === 'saida') {
+    if (quantidade > existing.quantidade) {
+      res.status(400).json({ error: `Quantidade insuficiente em estoque (disponível: ${existing.quantidade}).` });
+      return;
+    }
+    newQty = existing.quantidade - quantidade;
+    delta = -quantidade;
+  } else {
+    newQty = quantidade;
+    delta = quantidade - existing.quantidade;
+  }
+
+  const now = new Date().toISOString();
+  const nextStatus = newQty === 0 && tipo === 'saida' ? 'baixado' : existing.status === 'baixado' && newQty > 0 ? 'disponivel' : existing.status;
+
+  const movTx = db.transaction(() => {
+    db.prepare('UPDATE inventory_items SET quantidade = ?, status = ?, updated_at = ? WHERE id = ?').run(
+      newQty,
+      nextStatus,
+      now,
+      id
+    );
+    db.prepare(
+      `INSERT INTO inventory_movements (
+        inventory_item_id, tipo, quantidade_delta, quantidade_anterior, quantidade_nova,
+        motivo, usuario_id, usuario_nome, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      tipo,
+      delta,
+      existing.quantidade,
+      newQty,
+      motivo || (tipo === 'entrada_manual' ? 'Reposição de estoque' : tipo === 'saida' ? 'Saída de material' : 'Ajuste de contagem'),
+      req.user!.id,
+      req.user!.nome_completo,
+      now
+    );
+  });
+  movTx();
+
+  res.json({ ok: true, quantidade: newQty, status: nextStatus });
+});
+
+app.post('/api/inventory/:id/audit', requireAuth, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  const quantidadeContada = Math.max(0, Math.floor(Number(req.body?.quantidade_contada ?? -1)));
+  const motivo = sanitizeString(req.body?.motivo, 400);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID inválido.' });
+    return;
+  }
+  if (!Number.isFinite(quantidadeContada) || quantidadeContada < 0) {
+    res.status(400).json({ error: 'Informe a quantidade física contada.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id, quantidade FROM inventory_items WHERE id = ?').get(id) as
+    | { id: number; quantidade: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Item não encontrado.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const delta = quantidadeContada - existing.quantidade;
+  const movType = delta === 0 ? 'conferencia' : 'ajuste_inventario';
+
+  const auditTx = db.transaction(() => {
+    db.prepare(
+      `UPDATE inventory_items
+       SET quantidade = ?, ultima_conferencia_em = ?, conferido_por_nome = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(quantidadeContada, now, req.user!.nome_completo, now, id);
+
+    db.prepare(
+      `INSERT INTO inventory_movements (
+        inventory_item_id, tipo, quantidade_delta, quantidade_anterior, quantidade_nova,
+        motivo, usuario_id, usuario_nome, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      movType,
+      delta,
+      existing.quantidade,
+      quantidadeContada,
+      motivo || (delta === 0 ? 'Inventário físico conferido sem divergência' : 'Divergência ajustada durante inventário físico'),
+      req.user!.id,
+      req.user!.nome_completo,
+      now
+    );
+  });
+  auditTx();
+
+  res.json({ ok: true, quantidade: quantidadeContada, ultima_conferencia_em: now });
+});
+
+app.delete(
+  '/api/inventory/:id',
+  requireAuth,
+  requireRoles(['Administrador', 'Gerente']),
+  (req: AuthedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID inválido.' });
+      return;
+    }
+
+    const existing = db.prepare('SELECT id FROM inventory_items WHERE id = ?').get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Item não encontrado.' });
+      return;
+    }
+
+    db.prepare('DELETE FROM inventory_items WHERE id = ?').run(id);
+    res.json({ ok: true });
+  }
+);
+
 // ==================== DASHBOARD & REPORTS ====================
 
 app.get(
@@ -1566,10 +2198,25 @@ app.get(
           SUM(CASE WHEN status_geral = 'liberado' AND destino = 'Saída para entrega' THEN 1 ELSE 0 END) as liberados_entrega,
           SUM(CASE WHEN status_geral = 'liberado' AND destino = 'Entregue na Unidade' THEN 1 ELSE 0 END) as entregues_unidade,
           SUM(CASE WHEN status_geral = 'liberado' AND destino = 'Sucata' THEN 1 ELSE 0 END) as enviados_sucata,
-          SUM(CASE WHEN status_geral = 'liberado' AND destino = 'Aguardando troca' THEN 1 ELSE 0 END) as aguardando_troca
+          SUM(CASE WHEN status_geral = 'liberado' AND destino = 'Aguardando troca' THEN 1 ELSE 0 END) as aguardando_troca,
+          SUM(CASE WHEN status_geral = 'liberado' AND destino = 'Estoque' THEN 1 ELSE 0 END) as enviados_estoque
         FROM equipments`
       )
       .get();
+
+    const thresholdIso = new Date(Date.now() - 30 * 86400 * 1000).toISOString();
+    const inventorySummary = db
+      .prepare(
+        `SELECT
+          COUNT(*) as total_registros,
+          COALESCE(SUM(quantidade), 0) as total_unidades,
+          COALESCE(SUM(CASE WHEN status = 'disponivel' THEN quantidade ELSE 0 END), 0) as disponiveis_unidades,
+          SUM(CASE WHEN quantidade_minima > 0 AND quantidade <= quantidade_minima THEN 1 ELSE 0 END) as estoque_baixo_count,
+          SUM(CASE WHEN origem = 'bancada' THEN 1 ELSE 0 END) as vindos_bancada,
+          SUM(CASE WHEN ultima_conferencia_em IS NULL OR ultima_conferencia_em < ? THEN 1 ELSE 0 END) as pendentes_conferencia
+         FROM inventory_items`
+      )
+      .get(thresholdIso);
 
     const byWorkbench = db
       .prepare(
@@ -1665,6 +2312,7 @@ app.get(
 
     res.json({
       counts,
+      inventorySummary,
       charts: {
         byWorkbench,
         byTechnician,
@@ -1748,8 +2396,10 @@ app.get(
       where.push("e.status_geral = 'liberado' AND e.destino = 'Entregue na Unidade'");
     } else if (reportType === 'aguardando_troca') {
       where.push("e.status_geral = 'liberado' AND e.destino = 'Aguardando troca'");
+    } else if (reportType === 'estoque') {
+      where.push("e.status_geral = 'liberado' AND e.destino = 'Estoque'");
     } else if (reportType === 'reparados_periodo') {
-      where.push("e.status_geral = 'liberado' AND e.destino IN ('Saída para entrega', 'Entregue na Unidade')");
+      where.push("e.status_geral = 'liberado' AND e.destino IN ('Saída para entrega', 'Entregue na Unidade', 'Estoque')");
     }
 
     const rows = db
@@ -1881,6 +2531,8 @@ app.get('/api/backup/json', requireAuth, requireRoles(['Administrador']), (req: 
     workbenches: db.prepare('SELECT * FROM workbenches').all(),
     equipments: db.prepare('SELECT * FROM equipments').all(),
     equipment_evolutions: db.prepare('SELECT * FROM equipment_evolutions').all(),
+    inventory_items: db.prepare('SELECT * FROM inventory_items').all(),
+    inventory_movements: db.prepare('SELECT * FROM inventory_movements').all(),
     system_settings: db.prepare('SELECT * FROM system_settings').all(),
     users: db
       .prepare('SELECT id, nome_completo, matricula, email, login, perfil, status, created_at, updated_at FROM users')
